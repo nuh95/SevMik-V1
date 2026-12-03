@@ -1,0 +1,35 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'id.sevmik.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'id.sevmik.app'
+        minSdk 24
+        targetSdk 34
+        versionCode 3
+        versionName '3.22'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug   // ditandatangani debug key agar langsung bisa di-install
+        }
+    }
+
+    packaging {
+        jniLibs { useLegacyPackaging = true }    // libphp.so diekstrak ke nativeLibraryDir agar bisa dieksekusi
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint { abortOnError false }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+}
