@@ -1,0 +1,73 @@
+name: Build SevMik APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Dependensi build PHP
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf bison re2c pkg-config file
+      - name: Compile PHP untuk Android (arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PHP_VERSION="${PHP_VERSION:-8.3.14}"
+          API="${ANDROID_API:-24}"
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          [ -d "$NDK" ] || { echo "NDK tidak ditemukan (set ANDROID_NDK_HOME)"; exit 1; }
+          ROOT="$GITHUB_WORKSPACE"
+          WORK="$ROOT/build-php"; OUT="$ROOT/app/src/main/jniLibs/arm64-v8a"
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          TARGET=aarch64-linux-android
+
+          mkdir -p "$WORK" "$OUT"; cd "$WORK"
+          if [ ! -d "php-$PHP_VERSION" ]; then
+            curl -fsSL -o php.tar.xz "https://www.php.net/distributions/php-$PHP_VERSION.tar.xz" \
+             || curl -fsSL -o php.tar.xz "https://museum.php.net/php8/php-$PHP_VERSION.tar.xz"
+            tar xf php.tar.xz
+          fi
+          cd "php-$PHP_VERSION"
+
+          export CC="$TC/${TARGET}${API}-clang" CXX="$TC/${TARGET}${API}-clang++"
+          export AR="$TC/llvm-ar" RANLIB="$TC/llvm-ranlib" STRIP="$TC/llvm-strip" NM="$TC/llvm-nm"
+          export CFLAGS="-Os -fPIE -fPIC -DANDROID" LDFLAGS="-pie"
+
+          # nilai cache untuk uji yang butuh menjalankan program (tidak bisa saat cross-compile)
+          ./configure --host=$TARGET --build="$(gcc -dumpmachine)" \
+            --disable-all --enable-cli --disable-cgi --disable-phpdbg --disable-phpdbg-webhelper \
+            --enable-session --enable-ctype --enable-filter --enable-tokenizer \
+            --without-pcre-jit --without-pear --without-valgrind \
+            --disable-opcache --disable-opcache-jit \
+            ac_cv_func_getaddrinfo=yes ac_cv_c_bigendian_php=no \
+            ac_cv_func_dlopen=yes php_cv_have_cmsghdr=yes
+
+          # Android (bionic API 24) tidak punya resolver DNS lengkap & mblen() -> matikan (DNS tidak dipakai SevMik; mblen diganti mbrlen oleh PHP)
+          sed -i -E 's@^#define (HAVE_DNS_SEARCH_FUNC|HAVE_FULL_DNS_FUNCS|HAVE_RES_NSEARCH|HAVE_RES_NDESTROY|HAVE_RES_SEARCH|HAVE_DN_EXPAND|HAVE_DN_SKIPNAME|HAVE___RES_NSEARCH|HAVE___DN_EXPAND|HAVE___DN_SKIPNAME|HAVE_MBLEN)( .*)?$@/* \1 dimatikan untuk Android (bionic) */@' main/php_config.h
+          grep -n "DNS_SEARCH\|FULL_DNS" main/php_config.h || true
+
+          # patch langsung sumbernya: mblen() tidak dideklarasikan di Android API 24
+          sed -i -e 's|# *define php_mblen(ptr, len) mblen(ptr, len)|# define php_mblen(ptr, len) 1|' -e 's|# *define php_mb_reset() php_ignore_value(mblen(NULL, 0))|# define php_mb_reset()|' ext/standard/php_string.h
+          grep -n "define php_mblen\|define php_mb_reset" ext/standard/php_string.h || true
+
+          # jika gagal, ulangi tanpa paralel supaya error aslinya jelas di akhir log
+          # getdtablesize() tidak dideklarasikan di Android API 24 -> pakai sysconf
+          grep -rl 'getdtablesize()' --include=*.c . | xargs -r sed -i 's/getdtablesize()/sysconf(_SC_OPEN_MAX)/g'
+
+          make -j"$(nproc)" cli EXTRA_CFLAGS="-Wno-error=implicit-function-declaration" || make cli EXTRA_CFLAGS="-Wno-error=implicit-function-declaration"
+          "$STRIP" -o "$OUT/libphp.so" sapi/cli/php
+          file "$OUT/libphp.so"
+          ls -la "$OUT/libphp.so"
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Build APK
+        run: gradle --no-daemon assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SevMik-apk
+          path: app/build/outputs/apk/release/*.apk
